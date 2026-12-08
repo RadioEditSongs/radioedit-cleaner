@@ -8,11 +8,23 @@ import zipfile
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    UploadFile,
+)
 from fastapi.responses import StreamingResponse
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+)
 
 
 app = FastAPI(title="RadioEditSongs Audio Cleaner")
+
+security = HTTPBearer()
 
 
 # These values must be configured in Render Environment Variables.
@@ -21,7 +33,7 @@ WORKER_TOKEN = os.getenv("WORKER_TOKEN", "")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "100"))
 
 
-# Standard English bad-word list.
+# Standard English list.
 STANDARD_BAD_WORDS = [
     "fuck",
     "fucking",
@@ -89,6 +101,7 @@ BAD_WORDS = sorted(
         if word.strip()
     },
     key=lambda word: len(word.split()),
+    reverse=True,
 )
 
 
@@ -108,12 +121,12 @@ def health():
 
 
 def check_worker_token(
-    authorization: str | None = Header(default=None),
+    credentials: HTTPAuthorizationCredentials = Depends(
+        security
+    ),
 ):
     """
-    WordPress must send this HTTP header:
-
-    Authorization: Bearer YOUR_WORKER_TOKEN
+    Validate the bearer token supplied by WordPress or Swagger UI.
     """
     if not WORKER_TOKEN:
         raise HTTPException(
@@ -121,13 +134,16 @@ def check_worker_token(
             detail="WORKER_TOKEN is not configured on Render.",
         )
 
-    expected = f"Bearer {WORKER_TOKEN}"
-
-    if authorization != expected:
+    if (
+        not credentials
+        or credentials.credentials != WORKER_TOKEN
+    ):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized.",
         )
+
+    return True
 
 
 def normalize_word(value: str) -> str:
@@ -205,7 +221,7 @@ def merge_ranges(
     ranges: list[tuple[float, float]],
 ) -> list[tuple[float, float]]:
     """
-    Merge overlapping or almost-adjacent mute ranges.
+    Merge overlapping or nearly adjacent mute ranges.
     """
     if not ranges:
         return []
@@ -403,7 +419,7 @@ def build_result_zip(
     original_filename: str,
 ) -> io.BytesIO:
     """
-    Return both the original and cleaned files in one ZIP.
+    Return both original and cleaned files in one ZIP.
     """
     original_name = Path(
         original_filename
@@ -439,7 +455,7 @@ def build_result_zip(
 @app.post("/clean")
 async def clean_song(
     file: UploadFile = File(...),
-    authorization: str | None = Header(default=None),
+    _auth=Depends(check_worker_token),
 ):
     """
     Receive one MP3 and return a ZIP containing:
@@ -447,8 +463,6 @@ async def clean_song(
     1. The explicit original MP3.
     2. The cleaned Radio Edit MP3.
     """
-    check_worker_token(authorization)
-
     if not file.filename:
         raise HTTPException(
             status_code=400,
