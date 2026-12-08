@@ -109,10 +109,9 @@ def health():
     }
 
 
-def check_worker_token(authorization: str | None):
-    """
+def check_worker_token(authorization: str | None = Header(default=None)):
     Require WordPress to send:
-
+"""
     Authorization: Bearer YOUR_WORKER_TOKEN
     """
     if not WORKER_TOKEN:
@@ -413,8 +412,8 @@ def build_result_zip(
 
 @app.post("/clean")
 async def clean_song(
-    file: Annotated[UploadFile, File()],
-    authorization: Annotated[str | None, Header()] = None,
+    file: Annotated[UploadFile, File(...)],
+    authorization: str | None = Header(default=None)
 ):
     """
     Receive one MP3 and return a ZIP containing:
