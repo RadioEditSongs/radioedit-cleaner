@@ -6,7 +6,6 @@ import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Annotated
 
 import httpx
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
@@ -16,13 +15,13 @@ from fastapi.responses import StreamingResponse
 app = FastAPI(title="RadioEditSongs Audio Cleaner")
 
 
-# These values are supplied in Render Environment Variables.
+# These values must be configured in Render Environment Variables.
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 WORKER_TOKEN = os.getenv("WORKER_TOKEN", "")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "100"))
 
 
-# Standard English list.
+# Standard English bad-word list.
 STANDARD_BAD_WORDS = [
     "fuck",
     "fucking",
@@ -90,7 +89,6 @@ BAD_WORDS = sorted(
         if word.strip()
     },
     key=lambda word: len(word.split()),
-    reverse=True,
 )
 
 
@@ -99,7 +97,7 @@ def health():
     """
     Render health check.
 
-    This does not call OpenAI and does not process audio.
+    This endpoint does not call OpenAI and does not process audio.
     """
     return {
         "status": "ok",
@@ -109,9 +107,12 @@ def health():
     }
 
 
-def check_worker_token(authorization: str | None = Header(default=None)):
-    Require WordPress to send:
-"""
+def check_worker_token(
+    authorization: str | None = Header(default=None),
+):
+    """
+    WordPress must send this HTTP header:
+
     Authorization: Bearer YOUR_WORKER_TOKEN
     """
     if not WORKER_TOKEN:
@@ -131,7 +132,7 @@ def check_worker_token(authorization: str | None = Header(default=None)):
 
 def normalize_word(value: str) -> str:
     """
-    Normalize Whisper's word output before matching.
+    Normalize Whisper word output before matching.
     """
     value = value.lower().strip()
     value = re.sub(r"[^a-z0-9'\s-]", "", value)
@@ -144,13 +145,16 @@ def find_bad_word_ranges(
     """
     Find the start and end time of each bad word.
 
-    Multi-word phrases such as "chop you" and "faigbo igbo"
-    are matched across adjacent Whisper words.
+    This supports both single words and phrases such as:
+    - chop you
+    - faigbo igbo
     """
     words = []
 
     for item in whisper_words:
-        spoken_word = normalize_word(str(item.get("word", "")))
+        spoken_word = normalize_word(
+            str(item.get("word", ""))
+        )
 
         if not spoken_word:
             continue
@@ -173,13 +177,18 @@ def find_bad_word_ranges(
             continue
 
         for index in range(len(words) - part_count + 1):
-            candidate = words[index:index + part_count]
-            candidate_words = [item["word"] for item in candidate]
+            candidate = words[
+                index:index + part_count
+            ]
+
+            candidate_words = [
+                item["word"]
+                for item in candidate
+            ]
 
             if candidate_words != parts:
                 continue
 
-            # Add a small safety margin around the spoken word.
             start = max(
                 0.0,
                 candidate[0]["start"] - 0.08,
@@ -196,7 +205,7 @@ def merge_ranges(
     ranges: list[tuple[float, float]],
 ) -> list[tuple[float, float]]:
     """
-    Merge overlapping or nearly adjacent mute ranges.
+    Merge overlapping or almost-adjacent mute ranges.
     """
     if not ranges:
         return []
@@ -212,7 +221,10 @@ def merge_ranges(
         previous = merged[-1]
 
         if start <= previous[1] + 0.05:
-            previous[1] = max(previous[1], end)
+            previous[1] = max(
+                previous[1],
+                end,
+            )
         else:
             merged.append([start, end])
 
@@ -226,9 +238,8 @@ async def transcribe_with_word_timestamps(
     audio_path: str,
 ) -> list[dict]:
     """
-    Ask Whisper only for a timestamped transcription.
+    Use Whisper only to locate words and timestamps.
 
-    Whisper identifies where the words occur.
     FFmpeg performs the actual audio muting.
     """
     if not OPENAI_API_KEY:
@@ -253,22 +264,28 @@ async def transcribe_with_word_timestamps(
         }
 
         headers = {
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
+            "Authorization": (
+                f"Bearer {OPENAI_API_KEY}"
+            ),
         }
 
         try:
-            async with httpx.AsyncClient(timeout=600) as client:
+            async with httpx.AsyncClient(
+                timeout=600
+            ) as client:
                 response = await client.post(
                     "https://api.openai.com/v1/audio/transcriptions",
                     headers=headers,
                     data=data,
                     files=files,
                 )
+
         except httpx.TimeoutException:
             raise HTTPException(
                 status_code=504,
                 detail="Whisper transcription timed out.",
             )
+
         except httpx.HTTPError:
             raise HTTPException(
                 status_code=502,
@@ -276,7 +293,6 @@ async def transcribe_with_word_timestamps(
             )
 
     if response.status_code >= 400:
-        # Do not expose the API response, which could contain sensitive data.
         raise HTTPException(
             status_code=502,
             detail="Whisper transcription failed.",
@@ -284,6 +300,7 @@ async def transcribe_with_word_timestamps(
 
     try:
         payload = response.json()
+
     except ValueError:
         raise HTTPException(
             status_code=502,
@@ -301,7 +318,7 @@ def run_ffmpeg(
     """
     Use FFmpeg to mute detected ranges.
 
-    No OpenAI call occurs here.
+    OpenAI is not used for the actual audio editing.
     """
     ffmpeg_path = shutil.which("ffmpeg")
 
@@ -316,16 +333,22 @@ def run_ffmpeg(
 
         for start, end in ranges:
             enable_parts.append(
-                f"between(t\\,{start:.3f}\\,{end:.3f})"
+                "between(t\\,"
+                f"{start:.3f}\\,"
+                f"{end:.3f})"
             )
 
-        enable_expression = "+".join(enable_parts)
+        enable_expression = "+".join(
+            enable_parts
+        )
 
         audio_filter = (
-            f"volume=enable='{enable_expression}':volume=0"
+            "volume="
+            f"enable='{enable_expression}'"
+            ":volume=0"
         )
+
     else:
-        # No detected bad words. Preserve the audio through FFmpeg.
         audio_filter = "anull"
 
     command = [
@@ -354,6 +377,7 @@ def run_ffmpeg(
             text=True,
             timeout=900,
         )
+
     except subprocess.TimeoutExpired:
         raise HTTPException(
             status_code=504,
@@ -379,9 +403,11 @@ def build_result_zip(
     original_filename: str,
 ) -> io.BytesIO:
     """
-    Return both Explicit Original and Clean Radio Edit in one ZIP.
+    Return both the original and cleaned files in one ZIP.
     """
-    original_name = Path(original_filename).name
+    original_name = Path(
+        original_filename
+    ).name
 
     clean_name = (
         Path(original_name).stem
@@ -412,16 +438,14 @@ def build_result_zip(
 
 @app.post("/clean")
 async def clean_song(
-    file: Annotated[UploadFile, File(...)],
-    authorization: str | None = Header(default=None)
+    file: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
 ):
     """
     Receive one MP3 and return a ZIP containing:
 
     1. The explicit original MP3.
     2. The cleaned Radio Edit MP3.
-
-    The endpoint is protected by WORKER_TOKEN.
     """
     check_worker_token(authorization)
 
@@ -431,7 +455,9 @@ async def clean_song(
             detail="No filename was provided.",
         )
 
-    extension = Path(file.filename).suffix.lower()
+    extension = Path(
+        file.filename
+    ).suffix.lower()
 
     if extension != ".mp3":
         raise HTTPException(
@@ -452,29 +478,44 @@ async def clean_song(
 
         total_bytes = 0
 
-        with open(source_path, "wb") as destination:
+        with open(
+            source_path,
+            "wb",
+        ) as destination:
             while True:
-                chunk = await file.read(1024 * 1024)
+                chunk = await file.read(
+                    1024 * 1024
+                )
 
                 if not chunk:
                     break
 
                 total_bytes += len(chunk)
 
-                if total_bytes > MAX_UPLOAD_MB * 1024 * 1024:
+                if (
+                    total_bytes
+                    > MAX_UPLOAD_MB * 1024 * 1024
+                ):
                     raise HTTPException(
                         status_code=413,
-                        detail="The MP3 is larger than the upload limit.",
+                        detail=(
+                            "The MP3 is larger than "
+                            "the upload limit."
+                        ),
                     )
 
                 destination.write(chunk)
 
-        whisper_words = await transcribe_with_word_timestamps(
-            source_path
+        whisper_words = (
+            await transcribe_with_word_timestamps(
+                source_path
+            )
         )
 
-        bad_word_ranges = find_bad_word_ranges(
-            whisper_words
+        bad_word_ranges = (
+            find_bad_word_ranges(
+                whisper_words
+            )
         )
 
         run_ffmpeg(
@@ -494,7 +535,8 @@ async def clean_song(
             media_type="application/zip",
             headers={
                 "Content-Disposition": (
-                    'attachment; filename="radioedit-result.zip"'
+                    'attachment; '
+                    'filename="radioedit-result.zip"'
                 ),
                 "X-RadioEdit-Muted-Segments": str(
                     len(bad_word_ranges)
